@@ -881,22 +881,45 @@ export class NetworkSandboxManager {
     const name = this.taskNetworkName(taskId);
     const inspect = await this.runner([
       "network", "inspect", "--format",
-      "{{index .Labels \"luanniao.managed\"}}|{{index .Labels \"luanniao.role\"}}|{{index .Labels \"luanniao.run_ref\"}}|{{index .Labels \"luanniao.task_ref\"}}|{{(index .IPAM.Config 0).Subnet}}|{{.Internal}}",
+      "{{index .Labels \"luanniao.managed\"}}|{{index .Labels \"luanniao.role\"}}|{{index .Labels \"luanniao.run_ref\"}}|{{index .Labels \"luanniao.task_ref\"}}|{{(index .IPAM.Config 0).Subnet}}|{{.Internal}}|{{index .Options \"com.docker.network.bridge.inhibit_ipv4\"}}|{{index .Options \"com.docker.network.bridge.enable_ip_masquerade\"}}|{{index .Options \"com.docker.network.bridge.enable_icc\"}}",
       name
     ]);
     if (inspect.code === 0) {
-      const [managed, role, rawRunRef, rawTaskRef, subnet, internal] = inspect.stdout.trim().split("|");
+      const [
+        managed,
+        role,
+        rawRunRef,
+        rawTaskRef,
+        subnet,
+        internal,
+        inhibitIpv4,
+        enableMasquerade,
+        enableIcc
+      ] = inspect.stdout.trim().split("|");
       if (managed !== "true" || role !== "task-network"
         || optionalDockerLabel(rawRunRef) !== this.runRef
         || optionalDockerLabel(rawTaskRef) !== taskId
-        || internal !== "true" || !subnet) {
+        || internal !== "false"
+        || inhibitIpv4 !== "true"
+        || enableMasquerade !== "false"
+        || enableIcc !== "true"
+        || !subnet) {
         throw new Error(`Refusing to reuse invalid task network ${name}`);
       }
       this.taskNetworks.add(taskId);
       return { name, subnet };
     }
+    // Keep the task bridge L2-only instead of using --internal: Docker installs
+    // DOCKER-INTERNAL L3 subnet DROP rules for --internal bridges, which drop
+    // executor->gateway frames destined outside the task subnet whenever
+    // br_netfilter (bridge-nf-call-iptables=1) is enabled on Linux/WSL2 hosts.
+    // inhibit_ipv4=true detaches the host IP stack from the bridge completely,
+    // and enable_ip_masquerade=false disables host NAT for this subnet.
     const created = await this.runner([
-      "network", "create", "--driver", "bridge", "--internal",
+      "network", "create", "--driver", "bridge",
+      "--opt", "com.docker.network.bridge.inhibit_ipv4=true",
+      "--opt", "com.docker.network.bridge.enable_ip_masquerade=false",
+      "--opt", "com.docker.network.bridge.enable_icc=true",
       "--label", "luanniao.managed=true", "--label", "luanniao.role=task-network",
       "--label", `luanniao.run_ref=${this.runRef}`,
       "--label", `luanniao.task_ref=${taskId}`,
