@@ -11,6 +11,7 @@ import {
 type FakeDockerNetwork = {
   internal: boolean;
   labels: Map<string, string>;
+  options: Map<string, string>;
   subnet: string;
 };
 
@@ -23,16 +24,24 @@ function fakeDockerNetworkCommand(
   const name = args.at(-1) ?? "";
   if (args[1] === "create") {
     const labels = new Map<string, string>();
+    const options = new Map<string, string>();
     for (let index = 0; index < args.length - 1; index += 1) {
-      if (args[index] !== "--label") continue;
-      const value = args[index + 1] ?? "";
-      const separator = value.indexOf("=");
-      labels.set(value.slice(0, separator), value.slice(separator + 1));
+      if (args[index] === "--label") {
+        const value = args[index + 1] ?? "";
+        const separator = value.indexOf("=");
+        labels.set(value.slice(0, separator), value.slice(separator + 1));
+      } else if (args[index] === "--opt" || args[index] === "-o") {
+        const value = args[index + 1] ?? "";
+        const separator = value.indexOf("=");
+        options.set(value.slice(0, separator), value.slice(separator + 1));
+      }
     }
+    const isTaskNetwork = labels.get("luanniao.role") === "task-network";
     networks.set(name, {
       internal: args.includes("--internal"),
       labels,
-      subnet: args.includes("--internal") ? "172.31.0.0/24" : "172.30.0.0/24"
+      options,
+      subnet: isTaskNetwork ? "172.31.0.0/24" : "172.30.0.0/24"
     });
     return { code: 0, stdout: `${name}\n`, stderr: "" };
   }
@@ -44,12 +53,21 @@ function fakeDockerNetworkCommand(
       return { code: 0, stdout: `${network.subnet}\n`, stderr: "" };
     }
     const labels = network.labels;
+    const options = network.options;
     return {
       code: 0,
       stdout: format.includes("luanniao.task_ref")
-        ? [labels.get("luanniao.managed") ?? "", labels.get("luanniao.role") ?? "",
-            labels.get("luanniao.run_ref") ?? "", labels.get("luanniao.task_ref") ?? "",
-            network.subnet, String(network.internal)].join("|")
+        ? [
+            labels.get("luanniao.managed") ?? "",
+            labels.get("luanniao.role") ?? "",
+            labels.get("luanniao.run_ref") ?? "",
+            labels.get("luanniao.task_ref") ?? "",
+            network.subnet,
+            String(network.internal),
+            options.get("com.docker.network.bridge.inhibit_ipv4") ?? "",
+            options.get("com.docker.network.bridge.enable_ip_masquerade") ?? "",
+            options.get("com.docker.network.bridge.enable_icc") ?? ""
+          ].join("|")
         : [labels.get("luanniao.managed") ?? "", labels.get("luanniao.role") ?? "",
             labels.get("luanniao.run_ref") ?? ""].join("|"),
       stderr: ""
@@ -79,7 +97,7 @@ function ownedNetworkInspect(
   return {
     code: 0,
     stdout: taskNetwork
-      ? `true|task-network|${runRef}|${taskId}|172.31.0.0/24|true`
+      ? `true|task-network|${runRef}|${taskId}|172.31.0.0/24|false|true|false|true`
       : `true|run-network|${runRef}`,
     stderr: ""
   };
@@ -284,9 +302,13 @@ test("network sandbox gives only the gateway network capability and reconciles l
     assert.equal(index.some((value) => value.startsWith("luanniao.task_ref=")), false);
     const networkCreate = commands.find((args) => args[0] === "network" && args[1] === "create");
     assert.ok(networkCreate?.includes("luanniao.run_ref=run:test"));
-    const taskNetworkCreate = commands.find((args) => args[0] === "network" && args[1] === "create" && args.includes("--internal"));
-    assert.ok(taskNetworkCreate?.includes("luanniao.role=task-network"));
-    assert.ok(taskNetworkCreate?.includes("luanniao.task_ref=task:test"));
+    const taskNetworkCreate = commands.find((args) => args[0] === "network" && args[1] === "create" && args.includes("luanniao.role=task-network"));
+    assert.ok(taskNetworkCreate);
+    assert.equal(taskNetworkCreate.includes("--internal"), false);
+    assert.ok(taskNetworkCreate.includes("com.docker.network.bridge.inhibit_ipv4=true"));
+    assert.ok(taskNetworkCreate.includes("com.docker.network.bridge.enable_ip_masquerade=false"));
+    assert.ok(taskNetworkCreate.includes("com.docker.network.bridge.enable_icc=true"));
+    assert.ok(taskNetworkCreate.includes("luanniao.task_ref=task:test"));
     assert.ok(gatewayRun.includes("--network") && gatewayRun.includes(manager.networkName));
     assert.ok(commands.some((args) => args[0] === "network" && args[1] === "connect"
       && args[2] === gateway.networkName && args[3] === gateway.containerName));
@@ -683,7 +705,7 @@ test("gateway startup cleanup failure remains owned for close retry", async () =
           return { code: 0, stdout: args.at(-1)?.startsWith("luanniao-task-") ? "172.31.0.0/24" : "172.30.0.0/24", stderr: "" };
         }
         return args.at(-1)?.startsWith("luanniao-task-")
-          ? { code: 0, stdout: "true|task-network|run:gateway-start-cleanup|task:partial|172.31.0.0/24|true", stderr: "" }
+          ? { code: 0, stdout: "true|task-network|run:gateway-start-cleanup|task:partial|172.31.0.0/24|false|true|false|true", stderr: "" }
           : { code: 0, stdout: "true|run-network|run:gateway-start-cleanup", stderr: "" };
       }
       if (args[0] === "inspect" && args[2]?.includes("with index .NetworkSettings.Networks")) {
@@ -1308,6 +1330,48 @@ test("network shutdown fails closed while a managed network remains", async () =
 
   assert.equal(removeAttempts, 20);
   assert.equal((manager as unknown as { started: boolean }).started, true);
+});
+
+test("task network rejects legacy --internal bridges and weakened bridge options on reuse", async () => {
+  const cases = [
+    {
+      label: "legacy --internal bridge (triggers DOCKER-INTERNAL drops under br_netfilter)",
+      stdout: "true|task-network|run:task-net-check|task:one|172.31.0.0/24|true|true|false|true"
+    },
+    {
+      label: "missing inhibit_ipv4=true (would assign a host bridge IPv4 address)",
+      stdout: "true|task-network|run:task-net-check|task:one|172.31.0.0/24|false||false|true"
+    },
+    {
+      label: "enabled IP masquerading (would install host NAT rules)",
+      stdout: "true|task-network|run:task-net-check|task:one|172.31.0.0/24|false|true|true|true"
+    },
+    {
+      label: "disabled ICC (would block executor-to-gateway L2 forwarding)",
+      stdout: "true|task-network|run:task-net-check|task:one|172.31.0.0/24|false|true|false|false"
+    }
+  ];
+
+  for (const testCase of cases) {
+    const manager = new NetworkSandboxManager({
+      runtimeDir: "/tmp/luanniao-task-network-validation",
+      runRef: "run:task-net-check",
+      runner: async (args) => {
+        if (args[0] === "network" && args[1] === "inspect") {
+          return { code: 0, stdout: testCase.stdout, stderr: "" };
+        }
+        return { code: 1, stdout: "", stderr: "unexpected" };
+      }
+    });
+    const internal = manager as unknown as {
+      ensureTaskNetwork(taskId: string): Promise<{ name: string; subnet: string }>;
+    };
+    await assert.rejects(
+      () => internal.ensureTaskNetwork("task:one"),
+      /Refusing to reuse invalid task network/,
+      testCase.label
+    );
+  }
 });
 
 function epochRefFromCommand(args: string[]): string {
