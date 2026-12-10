@@ -231,6 +231,7 @@ Skills installed by `./install.sh` live in the project-local `.agents/skills/` (
 - Docker Executors run as UID 1000 with no capabilities, a read-only root filesystem, executable size-limited `/tmp`, and a host-visible persistent `/workspace`.
 - Gateway containers add only `NET_ADMIN`, `SETUID`, and `SETGID` after dropping all capabilities: PID 1 configures TUN/policy routing and launches the protocol-aware Go Gateway as a dedicated UID; that process then clears its capability bounding set. HTTP/HTTPS is detected and transparently captured on any TCP port, while other TCP is relayed unchanged.
 - Without Docker, macOS Seatbelt and Linux Bubblewrap remain available; `workspace` is the explicit development fallback.
+- With `EXECUTOR_SANDBOX_MODE=floo`, Executor tools run in a remote [Floo](https://getfloo.com) sandbox instead of a local container: no Docker daemon is needed, files live in the sandbox at `/workspace`, and a micro-VM attaches only while a command runs. Set `FLOO_KEY` to a Floo API key (`FLOO_API_KEY`, the name the `floo-sandbox` Python SDK reads, is also accepted), and optionally `FLOO_ORG_ID` and `FLOO_SANDBOX_APP`. Unlike Docker mode, Floo mode has no local Gateway, so target traffic is not transparently captured by the runtime; explicit `floo` fails closed when no key is set.
 - Executor workspaces and runtime roots are resolved explicitly, and one Task retains its workspace across checkpoint/resume epochs.
 - Host paths outside allowed roots fail closed under forced sandbox modes.
 - Agent runtime state is not exposed to isolated Executor sessions as implicit context.
@@ -480,6 +481,7 @@ LuaN1aoAgent/
 │   ├── projection.ts             # Observation and graph projection contracts
 │   ├── executor-sandbox.ts       # Seatbelt/Bubblewrap/workspace host backends
 │   ├── executor-sandbox-docker.ts # Per-Task Docker Executor backend
+│   ├── executor-sandbox-floo.ts  # Remote Floo sandbox Executor backend
 │   ├── projector-coordinator.ts  # Single-owner asynchronous projection scheduler
 │   ├── connectivity/             # ConnectivityRuntime, Gateway, Route, Replay, Index
 │   ├── stores/
