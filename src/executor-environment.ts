@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 
 export type ExecutorEnvironmentFactsInput = {
-  mode: "docker" | "macos-seatbelt" | "linux-bubblewrap" | "workspace";
+  mode: "docker" | "floo" | "macos-seatbelt" | "linux-bubblewrap" | "workspace";
   sandboxRoot: string;
   containerWorkdir?: string;
   tmpdir?: string;
@@ -49,6 +49,17 @@ export async function getExecutorEnvironmentFacts(
       `- tmp：${tmp}；tmpfs，上限 512MB，可写可执行，易失不持久`,
       "- 身份：uid 1000；无附加 capability；无原始套接字；根文件系统只读；可写位置只有 cwd 与 tmp",
       "- 网络：独立任务网络以 Gateway 为唯一出口；HTTP/HTTPS 透明内容代理，其他协议只做路由与连接元数据审计；不要设置代理环境变量；IPv6 已禁用"
+    );
+  } else if (input.mode === "floo") {
+    const workdir = input.containerWorkdir ?? "/workspace";
+    const tmp = input.tmpdir ?? "/tmp";
+    lines.push(
+      `- 运行模式：Floo 远程沙箱（隔离 micro-VM，仅在命令运行时挂载，文件在沙箱内持久）`,
+      `- 宿主网络运行时：${input.hostNetworkRuntime ?? process.platform}`,
+      `- cwd：${workdir}；可写、跨 epoch 持久（Floo 沙箱文件系统）`,
+      `- tmp：${tmp}；可写可执行，易失不持久`,
+      "- 身份：沙箱内用户；无宿主机文件系统访问；可写位置只有 cwd 与 tmp",
+      "- 网络：沙箱直接访问公网；不经过本机 Gateway 透明代理，目标流量不被本机抓包审计；不要设置代理环境变量"
     );
   } else {
     lines.push(
@@ -96,6 +107,11 @@ async function probeExecutorTools(
   if (input.mode === "docker") {
     const image = input.image ?? "luanniao-executor:latest";
     return inspectDockerImageTools(image);
+  }
+  if (input.mode === "floo") {
+    // The remote image's tool list cannot be inspected from the host; the
+    // Executor discovers tools with its first commands instead.
+    return [];
   }
   hostToolCache ??= runToolProbe("sh", ["-c", probeShellLoop()]);
   return hostToolCache;

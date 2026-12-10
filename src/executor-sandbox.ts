@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createHostBrowserRuntime, type BrowserProcessRuntime } from "./tools/browser-tools.js";
+import { createFlooSandbox } from "./executor-sandbox-floo.js";
 import { constants, existsSync } from "node:fs";
 import {
   access,
@@ -33,7 +34,7 @@ import {
   sep
 } from "node:path";
 
-export type ExecutorSandboxMode = "docker" | "macos-seatbelt" | "linux-bubblewrap" | "workspace";
+export type ExecutorSandboxMode = "docker" | "floo" | "macos-seatbelt" | "linux-bubblewrap" | "workspace";
 
 // Default per-call bash timeout (seconds) when the model does not pass one.
 // The Pi SDK schema leaves timeout optional with no default; without a floor a
@@ -45,7 +46,7 @@ function executorBashDefaultTimeoutSeconds(): number {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 300;
 }
 
-export type ExecutorSandboxRequestedMode = "auto" | "docker" | "seatbelt" | "bubblewrap" | "workspace";
+export type ExecutorSandboxRequestedMode = "auto" | "docker" | "floo" | "seatbelt" | "bubblewrap" | "workspace";
 
 export type ExecutorSandbox = {
   root: string;
@@ -107,6 +108,17 @@ export async function createExecutorSandbox(input: {
   const requestedMode = input.mode ?? executorSandboxModeFromEnv();
   if (requestedMode === "docker") {
     throw new Error("Docker executor sandboxes are task-scoped; use createDockerTaskSandbox with a ready task Gateway");
+  }
+  if (requestedMode === "floo") {
+    // Floo sandboxes are remote and need no local Gateway, so they are
+    // created here like the host backends below. The key comes from
+    // FLOO_KEY (or FLOO_API_KEY, the floo-sandbox SDK's name).
+    return createFlooSandbox({
+      runtimeDir,
+      runId: input.runId,
+      environment: input.environment,
+      additionalReadRoots: input.additionalReadRoots
+    });
   }
   const seatbeltPath = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")
     ? "/usr/bin/sandbox-exec"
@@ -352,7 +364,7 @@ export function executorSandboxModeFromEnv(): ExecutorSandboxRequestedMode {
   if (value === "bwrap" || value === "linux-bubblewrap") {
     return "bubblewrap";
   }
-  if (value === "auto" || value === "docker" || value === "seatbelt" || value === "bubblewrap" || value === "workspace") {
+  if (value === "auto" || value === "docker" || value === "floo" || value === "seatbelt" || value === "bubblewrap" || value === "workspace") {
     return value;
   }
   // Default is the fail-closed Docker backend: without a daemon the bootstrap
